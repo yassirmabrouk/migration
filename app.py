@@ -1,17 +1,19 @@
+from collections import defaultdict
 import logging
 import os
 import re
 import subprocess
 import csv
 import sys
+import filecmp
 
 def find_rule(path):
-    for pattern, rule in RULES:
+    for pattern, dir_dst in RULES:
         m = re.match(pattern, path)
         if m:
             for i, capture in enumerate(m.groups()):
-                rule = rule.replace(f'({i + 1})', capture)
-            return rule
+                dir_dst = dir_dst.replace(f'({i + 1})', capture)
+            return dir_dst
     return None
 
 def ignore_dir(path):
@@ -20,44 +22,60 @@ def ignore_dir(path):
         if m: return True
     return False
 
-def traverse(dir_src_path, dir_dst_path):
-    delete_dir(dir_dst_path)
+def traverse(src_root_dir, dst_root_dir):
     ds = dict()
-
     total_files = 0
 
     # Parcours du dossier
-    for root, _, files in os.walk(dir_src_path):
-        if not files: continue
-        root = os.path.relpath(root, dir_src_path)
-        if ignore_dir(root): continue
-        rule = find_rule(root)
-        if rule is None:
-            logging.warning(f'Contenu du dossier non déplacé: [CHEMIN]={root}')
+    for src_dir, _, src_files in os.walk(src_root_dir):
+        if not src_files: continue
+        src_dir = os.path.relpath(src_dir, src_root_dir)
+        if ignore_dir(src_dir): continue
+        dst_dir = find_rule(src_dir)
+        if dst_dir is None:
+            logging.warning(f'Le contenu du dossier ne sera pas déplacé: [CHEMIN DU DOSSIER]={src_dir}')
             continue
-        if rule not in ds: ds[rule] = (set(), set())
-        ruled_dirs, ruled_files = ds[rule]
-        ruled_dirs.add(root)
-        for file in files:
-            if file in ruled_files:
-                left, right = os.path.splitext(file)
-                nb = 1
-                while (new_file:=f'{left} ({nb}){right}') in ruled_files: nb += 1
-                ruled_files.add(new_file)
-                copy_file(os.path.join(dir_src_path, root), '.tmp', file)
-                rename_file(os.path.join('.tmp', file), new_file)
-                copy_file('.tmp', os.path.join(dir_dst_path, rule), new_file)
-                delete_dir('.tmp')
-            else:
-                ruled_files.add(file)
-        total_files += len(files)
+        if dst_dir not in ds: ds[dst_dir] = (set(), defaultdict(set))
+        dst_files_to_compare, src_files_to_copy = ds[dst_dir]
+        if not dst_files_to_compare and os.path.isdir(os.path.join(dst_root_dir, dst_dir)):
+            for dst_file in os.listdir(os.path.join(dst_root_dir, dst_dir)):
+                if os.path.isfile(os.path.join(dst_root_dir, dst_dir, dst_file)): dst_files_to_compare.add(dst_file)
+        for src_file in src_files: src_files_to_copy[src_file].add(src_dir)
+        total_files += len(src_files)
 
     logging.info(f'Compteurs: [NOMBRE TOTAL DE FICHIERS]={total_files}')
 
-    # Parcours de la structure de données
-    for rule, (ruled_dirs, _) in ds.items():
-        for ruled_dir in ruled_dirs:
-            copy_files(os.path.join(dir_src_path, ruled_dir), os.path.join(dir_dst_path, rule))
+    for dst_dir, (dst_files_to_compare, src_files_to_copy) in ds.items():
+        for src_file, src_dirs in src_files_to_copy.items():
+            if src_file in dst_files_to_compare:
+                nb = 1
+                for src_dir in src_dirs:
+                    unique = True
+                    for dst_file in dst_files_to_compare:
+                        if filecmp.cmp(os.path.join(src_root_dir, src_dir, src_file), os.path.join(dst_root_dir, dst_dir, dst_file)):
+                            unique = False
+                            break
+                    if unique:
+                        # renommer src_file (nb)
+                        # copie
+                        nb += 1
+            else:
+                nb = 0
+                for src_dir in src_dirs:
+                    unique = True
+                    for dst_file in dst_files_to_compare:
+                        if filecmp.cmp(os.path.join(src_root_dir, src_dir, src_file), os.path.join(dst_root_dir, dst_dir, dst_file)):
+                            unique = False
+                            break
+                    if unique:
+                        if nb == 0:
+                            # copie sans renommage
+                            pass
+                        else:
+                            # renommer src_file (nb)
+                            # copie
+                            pass
+                        nb += 1
 
 def rename_file(path, new_name):
     logging.warning(f'Renommage fichier: [CHEMIN]={path}, [NOUVEAU NOM]={new_name}')
